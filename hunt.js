@@ -30,7 +30,9 @@ addEventListener('online', () => I.sync());
 const searches = () => [...I.rows.values()].filter(r => !r.zone && r.state !== 'deleted');
 I.now = () => S && S.secret && searches().find(r => r.id === I.active && r.server === S.id);
 const markOf = (s, zone) => { const r = I.rows.get(s.id + '|' + zone); return r && MARKS[r.state] ? r : null; };
-const count = (s, state) => [...I.rows.values()].filter(r => r.id === s.id && r.zone && r.state === state).length;
+// climbing zones: only on foot, optional, named with a letter from the end of the alphabet (ClimbZones.py)
+const onFoot = id => /[m-z]$/.test(id);
+const count = (s, state, foot = false) => [...I.rows.values()].filter(r => r.id === s.id && r.zone && r.state === state && onFoot(r.zone) === foot).length;
 const pick = s => { I.active = s ? s.id : null; store.set('search', I.active); if (R.goal && R.goal.list) R.stop(); };
 const ago = t => { const m = Math.max(0, Math.round((Date.now() - t) / 6e4)); return m < 1 ? 'now' : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
 const named = then => { if (I.name) return true; const i = h('input', {type: 'text', maxLength: 30, 'aria-label': 'Your name'}); I.ask(i, () => { const v = i.value.trim(); if (!v) return i.focus(); I.name = v; store.set('name', v); then(); }); return false; };
@@ -38,12 +40,12 @@ I.ask = (i, ok) => { const body = $('#cardBody'), old = !$('#card').hidden, at =
 
 // ---------- zones on the map ----------
 const inZone = (z, x, y) => { let c = false; for (const p of z.shape) for (let i = 0, j = p.length - 1; i < p.length; j = i++) if ((p[i][1] > y) !== (p[j][1] > y) && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) c = !c; return c; };
-I.click = (x, y) => { const s = I.now(); if (!s) return false; const z = S.secret.zones.find(q => inZone(q, x, y)); if (!z) return false; I.pop(s, z); return true; };
+I.click = (x, y) => { const s = I.now(); if (!s) return false; const at = S.secret.zones.filter(q => inZone(q, x, y)), z = at.find(q => q.foot) || at[0]; if (!z) return false; I.pop(s, z); return true; };
 I.pop = (s, z) => {
   const m = markOf(s, z.id), base = I.rows.get(s.id + '|' + z.id) || {server: s.server, id: s.id, name: s.name, zone: z.id, note: ''}, note = h('input', {type: 'text', maxLength: 200, value: m ? m.note : '', placeholder: 'Note', 'aria-label': 'Note'});
   const set = state => { if (!named(() => I.pop(s, z))) return; if ((state === 'done' || state === 'found') && R.on && R.goal && R.goal.list) { const i = R.stops.findIndex(o => o.name === z.id), l = R.goal.walk && R.legs[i], p = l && l.parts.length && l.parts[l.parts.length - 1].pts; R.me[S.id] = p ? p[p.length - 1] : [z.x, z.y]; store.set('me', R.me); } I.change(base, {state, name: s.name, note: state ? note.value : ''}); if (state === 'searching') I.pop(s, z); else closeCard(); };
-  I.zone = z.id; popup([z.x, z.y], z.id, s.name, m && h('p', {}, h('span', {class: 'gem', style: `background:${MARKS[m.state][1]};color:#101820`}, MARKS[m.state][0]), ` ${m.by}, ${ago(m.changed)}`),
-    h('table', {}, h('tbody', {}, h('tr', {}, h('th', {}, 'Easily Missed'), h('td', {}, pct(any(z.left)))), h('tr', {}, h('th', {}, 'Spawn weight'), h('td', {}, pct(any(z.spawn)))), h('tr', {}, h('th', {}, 'Ground'), h('td', {}, z.hard < 1.2 ? 'easy' : z.hard < 1.6 ? 'mixed' : 'hard')))),
+  I.zone = z.id; popup([z.x, z.y], z.foot ? `${z.id}, climb` : z.id, s.name, m && h('p', {}, h('span', {class: 'gem', style: `background:${MARKS[m.state][1]};color:#101820`}, MARKS[m.state][0]), ` ${m.by}, ${ago(m.changed)}`),
+    h('table', {}, h('tbody', {}, h('tr', {}, h('th', {}, 'Easily Missed'), h('td', {}, pct(any(z.left)))), h('tr', {}, h('th', {}, 'Spawn weight'), h('td', {}, pct(any(z.spawn)))), h('tr', {}, h('th', {}, 'Ground'), h('td', {}, z.foot ? 'too steep to ride' : z.hard < 1.2 ? 'easy' : z.hard < 1.6 ? 'mixed' : 'hard')))),
     s.state === 'open' && [note, h('div', {class: 'row'}, m && m.state === 'searching' ? button('Searched', () => set('done'), 'main') : button(m ? 'Search again' : 'I search this', () => set('searching'), 'main'), !(m && m.state !== 'searching') && !(m && m.state === 'searching') && button('Searched', () => set('done')), button('Found one', () => set('found')), m && button('Clear', () => set('')))],
     h('div', {class: 'row'}, button('Route here', () => R.start({at: [z.x, z.y], name: z.id, what: ''}))));
 };
@@ -51,7 +53,7 @@ function zonesOnMap(st) {
   const s = I.now(); if (!s) return; const line = c => { g.beginPath(); for (const p of c) { p.forEach(([x, y], i) => i ? g.lineTo(sx(x), sy(y)) : g.moveTo(sx(x), sy(y))); g.closePath(); } }; g.lineJoin = 'round';
   for (const z of S.secret.zones) {
     const m = markOf(s, z.id), c = m && MARKS[m.state][1];
-    if (z.later.length && k > .15) { line(z.later); g.setLineDash([4, 4]); g.lineWidth = 1.4; g.strokeStyle = st.ink; g.globalAlpha = .55; g.stroke(); g.setLineDash([]); g.globalAlpha = 1; }
+    if (z.foot && !m) { if (k > .1) { line(z.shape); g.setLineDash([4, 4]); g.lineWidth = 1.4; g.strokeStyle = st.ink; g.globalAlpha = .6; g.stroke(); g.setLineDash([]); g.globalAlpha = 1; } continue; }
     line(z.shape); if (m) { g.fillStyle = c; g.globalAlpha = m.state === 'done' ? .34 : .42; g.fill('evenodd'); g.globalAlpha = 1; }
     g.lineWidth = 4; g.strokeStyle = st.halo; g.globalAlpha = .7; g.stroke(); g.globalAlpha = 1; g.lineWidth = m && m.state !== 'done' ? 2.6 : 1.6; g.strokeStyle = m ? tone(c) : st.ink; g.stroke();
   }
@@ -61,12 +63,12 @@ function zonesOnMap(st) {
 
 // ---------- panel: searches ----------
 // the nearest free zones; the route puts them in the best order
-const free = s => { const at = R.me[S.id] || [cx, cy]; return S.secret.zones.filter(z => !markOf(s, z.id)).map(z => [Math.hypot(z.x - at[0], z.y - at[1]), z]).sort((a, b) => a[0] - b[0]).slice(0, 5).map(([, z]) => ({at: [z.x, z.y], name: z.id, what: '', colour: ''})); };
+const free = s => { const at = R.me[S.id] || [cx, cy]; return S.secret.zones.filter(z => !z.foot && !markOf(s, z.id)).map(z => [Math.hypot(z.x - at[0], z.y - at[1]), z]).sort((a, b) => a[0] - b[0]).slice(0, 5).map(([, z]) => ({at: [z.x, z.y], name: z.id, what: '', colour: ''})); };
 // the autorouter: one long walk through all easy zones that hang together. Zones that others took are left out, your own stay in.
-const walkable = s => S.secret.zones.filter(z => { const m = markOf(s, z.id); return !m || m.state === 'searching' && m.by === I.name; });
+const walkable = s => S.secret.zones.filter(z => { if (z.foot) return false; const m = markOf(s, z.id); return !m || m.state === 'searching' && m.by === I.name; });
 const freeSign = s => walkable(s).map(z => z.id).join();
 I.auto = store.get('auto', null); I.walk = id => { I.auto = id; store.set('auto', id); };
-const walkGoal = () => ({walk: true, list: () => { const s = I.now(); if (!s) return []; I.walked = freeSign(s); const f = new Set(I.walked.split(',')); return I.walked ? S.secret.zones.map(z => ({id: z.id, x: z.x, y: z.y, tiles: z.tiles, work: z.work, hard: z.hard, shape: z.shape, pockets: z.later.length, free: f.has(z.id)})) : []; }});
+const walkGoal = () => ({walk: true, list: () => { const s = I.now(); if (!s) return []; I.walked = freeSign(s); const f = new Set(I.walked.split(',')); return I.walked ? S.secret.zones.filter(z => !z.foot).map(z => ({id: z.id, x: z.x, y: z.y, tiles: z.tiles, work: z.work, hard: z.hard, shape: z.shape, pockets: z.later.length, free: f.has(z.id)})) : []; }});
 I.again = () => { const s = I.now(); if (!s || I.auto !== s.id || s.state !== 'open') return; if (!R.on) { if (R.me[S.id] && !R.next) { R.goal = walkGoal(); R.go(false); } } else if (R.goal && R.goal.walk && freeSign(s) !== I.walked) R.go(false); };
 I.go = id => { const s = I.now(), z = S.secret.zones.find(q => q.id === id); if (s && z) { fly(z.x, z.y, Math.max(k, .5)); I.pop(s, z); } };
 const link = () => I.state === 'ok' ? '' : h('p', {class: 'warn'}, I.state === 'none' ? 'Not shared yet: the sheet is not connected. Marks stay in this browser.' : I.state === 'password' ? 'The sheet does not accept this password.' : I.state === 'off' ? 'No answer from the sheet. Changes are kept and sent later.' : 'Connecting');
@@ -77,14 +79,15 @@ I.searches = b => {
   for (const id of ids) {
     const list = searches().filter(r => r.server === id).sort((a, c) => (c.state === 'open') - (a.state === 'open') || c.changed - a.changed); if (!list.length) continue;
     add(b, h('h3', {}, SERVER_NAMES[id].name), ...list.map(s => {
-      const on = s.id === I.active && id === S.id, all = id === S.id ? S.secret.zones.length : 0, done = count(s, 'done') + count(s, 'found'), busy = [...I.rows.values()].filter(r => r.id === s.id && r.state === 'searching'); let sure = false;
+      const on = s.id === I.active && id === S.id, all = id === S.id ? S.secret.zones.filter(z => !z.foot).length : 0, climbs = id === S.id ? S.secret.zones.filter(z => z.foot).sort((a, c) => c.left - a.left) : [], open2 = climbs.filter(z => !markOf(s, z.id)), done = count(s, 'done') + count(s, 'found'), busy = [...I.rows.values()].filter(r => r.id === s.id && r.state === 'searching'); let sure = false;
       const del = button('Delete', () => { if (!sure) { sure = true; del.textContent = 'Really delete?'; return; } if (on) pick(null); I.change(s, {state: 'deleted'}); });
       return h('div', {class: 'maprow' + (on ? ' open' : '')}, h('button', {type: 'button', 'aria-expanded': String(on), onclick: () => { const go = () => { pick(s); overview(); show('uniques'); }; if (on) { pick(null); show('uniques'); } else if (id === S.id) go(); else { pick(s); visit(id, () => { home(); }); } }}, h('span', {}, s.name), h('span', {class: 'dim'}, s.state === 'closed' ? 'closed' : all ? `${done} of ${all}` : `${done} done`)),
         on && [h('div', {class: 'bar'}, ['done', 'found', 'searching'].map(m => h('i', {style: `width:${count(s, m) / all * 100}%;background:${MARKS[m][1]}`}))), ...busy.map(r => h('button', {type: 'button', class: 'plain', onclick: () => { const z = S.secret.zones.find(q => q.id === r.zone); if (z) { fly(z.x, z.y, Math.max(k, .5)); I.pop(s, z); } }}, `${r.zone}: ${r.by}, ${ago(r.changed)}`)),
-          h('div', {class: 'row'}, s.state === 'open' && button(I.auto === s.id ? 'Autoroute on' : 'Autoroute off', () => { if (I.auto === s.id) { I.walk(null); if (R.goal && R.goal.walk) R.stop(); } else { I.walk(s.id); R.start(walkGoal()); } if (open === 'uniques') show('uniques'); }, I.auto === s.id ? 'on' : ''), s.state === 'open' && free(s).length > 0 && button('Route to free zones', () => R.start({list: () => { const q = I.now(); return q ? free(q) : []; }}), 'main'), button(s.state === 'open' ? 'Close search' : 'Open again', () => named(() => show('uniques')) && (on && R.goal && R.goal.walk && (I.walk(null), R.stop()), true) && I.change(s, {state: s.state === 'open' ? 'closed' : 'open'})), del)]);
+          h('div', {class: 'row'}, s.state === 'open' && button(I.auto === s.id ? 'Autoroute on' : 'Autoroute off', () => { if (I.auto === s.id) { I.walk(null); if (R.goal && R.goal.walk) R.stop(); } else { I.walk(s.id); R.start(walkGoal()); } if (open === 'uniques') show('uniques'); }, I.auto === s.id ? 'on' : ''), s.state === 'open' && free(s).length > 0 && button('Route to free zones', () => R.start({list: () => { const q = I.now(); return q ? free(q) : []; }}), 'main'), button(s.state === 'open' ? 'Close search' : 'Open again', () => named(() => show('uniques')) && (on && R.goal && R.goal.walk && (I.walk(null), R.stop()), true) && I.change(s, {state: s.state === 'open' ? 'closed' : 'open'})), del),
+          climbs.length > 0 && h('details', {}, h('summary', {}, `Climbing zones, optional: ${climbs.length - open2.length} of ${climbs.length}`), h('p', {class: 'note'}, 'Too steep to ride and out of sight from the saddle. Most likely hiding places first.'), h('div', {class: 'later'}, open2.map(z => button(z.id, () => I.go(z.id), 'plain'))))]);
     }));
   }
-  add(b, h('p', {class: 'note', style: 'margin-top:14px'}, 'Every zone is about the same work. Dashed: high ground, for later.'), I.name && h('p', {class: 'note'}, `You are ${I.name}. `, button('Change', () => { I.name = ''; named(() => { closeCard(); show('uniques'); }); }, 'plain')));
+  add(b, h('p', {class: 'note', style: 'margin-top:14px'}, 'Every zone is about the same work and can be searched from a horse. Dashed: climbing zones, only on foot.'), I.name && h('p', {class: 'note'}, `You are ${I.name}. `, button('Change', () => { I.name = ''; named(() => { closeCard(); show('uniques'); }); }, 'plain')));
 };
 const overview = () => fit(S.size / 4, S.size / 4, S.size * .75, S.size * .75, .9);
 
