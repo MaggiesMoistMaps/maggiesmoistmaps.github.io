@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wurm wall maps</title>
+<meta name="description" content="Full-size maps of the Wurm Online servers, drawn like wall posters. Click a deed, tower or square, and keep a log of your treasure maps.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230c1526'/%3E%3Cpath d='M2 10l4-6 3 4 2-2 3 5v2H2z' fill='%23ffd27a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="map" tabindex="0" aria-label="Map. Drag to move, scroll or pinch to zoom, click for information. Arrow keys and plus or minus work too."></canvas>
+<header id="plate">
+  <select id="server" aria-label="Server"></select>
+  <div id="search"><input id="find" type="search" placeholder="Find deed, tower, x y" aria-label="Find a deed, tower or coordinates" autocomplete="off"><ul id="found" hidden></ul></div>
+</header>
+<nav id="tabs">
+  <button data-panel="layers" aria-expanded="false">Layers</button>
+  <button data-panel="treasure" aria-expanded="false">Treasure maps</button>
+  <button data-panel="uniques" aria-label="Locked maps" aria-expanded="false"><svg id="lock" viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7h10v7H3zM5 7V5a3 3 0 0 1 6 0v2"/></svg></button>
+</nav>
+<aside id="panel" hidden><button class="close" aria-label="Close">×</button><div id="panelBody"></div></aside>
+<section id="card" hidden aria-live="polite"><button class="close" aria-label="Close">×</button><div id="cardBody"></div></section>
+<section id="route" hidden aria-label="Route"></section>
+<div id="pick" hidden role="status"></div>
+<div id="zoom"><button id="theme" aria-label="Switch between light and dark"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button><button data-zoom="in" aria-label="Zoom in">+</button><button data-zoom="out" aria-label="Zoom out">−</button><button data-zoom="home" aria-label="Show the whole map"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg></button></div>
+<footer id="foot"><span id="scale"><i></i><b></b></span><span id="where"></span></footer>
+<div id="toast" role="alert" hidden></div>
+<noscript>This map needs JavaScript.</noscript>
+<script src="map.js"></script>
+<script src="route.js"></script>
+<script src="treasure.js"></script>
+<script src="uniques.js"></script>
+<script src="hunt.js"></script>
+<script src="poster.js"></script>
+<script src="start.js"></script>
+</body>
+</html>
