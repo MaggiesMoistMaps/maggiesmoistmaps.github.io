@@ -105,6 +105,77 @@ function pathFinder() {
     return {order: o, legs};
   }
 
+  // ---------- on foot to a place no horse can reach ----------
+  // E: the ground around the place (ClimbGround.py), dots of 2 tiles: slope, high (10 dirt, modulo 256), flag. x0, y0, w, h in dots.
+  // Weights tested on 18 places drawn by a strong climber (ClimbRace.js): about 3 km/h while climbing, slower the steeper, sideways twice as slow. Seconds.
+  // Stamina: full = 15, one strong climber's bar. Sideways and down cost half as much again.
+  // Grades: 1 beginner, 3 climbing tiles in a row; 2 medium, a third of a bar; 3 hard, a full bar; all three rest on level ground only. 4 expert: also rests on trees and uses refills.
+  const FLAT = 25, BAR = 15, LIMIT = [0, 3, 5, 15, 46], REST = 120, RISK = .6, REFILL = 600, OFF = 60, UNIT = 50;     // UNIT: price of the ride search per second on a horse, for cells of 4 tiles
+  const hold = (E, v, grade) => E.slope[v] <= FLAT || grade === 4 && (E.flag[v] & 2) && E.slope[v] <= 60;
+  // seeds [[dot, seconds]]; ends: dot -> extra seconds, the cheapest sum wins. back = seeds are the top and the way leads down
+  function foot(E, seeds, ends, grade) {
+    const {w, h, slope, high, flag} = E, n = w * h, B3 = 3, cost = new Float32Array(n * B3).fill(Infinity), tired = new Float32Array(n * B3), fear = new Float32Array(n * B3), came = new Int32Array(n * B3).fill(-1), most = LIMIT[grade];
+    let keys = new Float32Array(1 << 16), vals = new Int32Array(1 << 16), size = 0;
+    const push = (k, v) => { if (size === keys.length) { const a = new Float32Array(size * 2), b = new Int32Array(size * 2); a.set(keys); b.set(vals); keys = a; vals = b; } let i = size++; while (i) { const p = i - 1 >> 1; if (keys[p] <= k) break; keys[i] = keys[p]; vals[i] = vals[p]; i = p; } keys[i] = k; vals[i] = v; };
+    const pop = () => { const top = vals[0], k = keys[--size], v = vals[size]; let i = 0; for (;;) { let c = i * 2 + 1; if (c >= size) break; if (c + 1 < size && keys[c + 1] < keys[c]) c++; if (keys[c] >= k) break; keys[i] = keys[c]; vals[i] = vals[c]; i = c; } keys[i] = k; vals[i] = v; return top; };
+    for (const [v, t] of seeds) if (t < cost[v * B3]) { cost[v * B3] = t; push(Math.fround(t), v * B3); }
+    let best = Infinity, end = -1;
+    while (size) {
+      const k = keys[0], s = pop(), v = s / B3 | 0, t = cost[s]; if (k > t) continue; if (t >= best) break; if (ends.has(v) && t + ends.get(v) < best) { best = t + ends.get(v); end = s; }
+      const x = v % w, y = v / w | 0;
+      for (let j = -1; j < 2; j++) for (let i = -1; i < 2; i++) {
+        if (!i && !j || x + i < 0 || y + j < 0 || x + i >= w || y + j >= h) continue; const u = v + j * w + i, a = slope[u]; if (flag[u] & 1) continue;
+        const d = i && j ? 2.828 : 2; let f = tired[s], q = t, z = fear[s];
+        if (a <= FLAT) { q += 1.2 * d; q += REST * Math.min(1, f / (grade === 1 ? 3 : BAR)); f = 0; }
+        else {
+          let r = high[u] - high[v]; if (r > 127) r -= 256; else if (r < -128) r += 256; const up = Math.max(-1, Math.min(1, r * 10 / d / a)), side = 2 - Math.abs(up);
+          if (up < -.3 && a <= 40 && (grade > 2 || !(flag[u] & 4))) q += 1.2 * d * side;     // gentle enough to slide or walk down; rock only for those who know how
+          else {
+            if (grade === 1 && a > 60) continue; const e = .05 + (Math.max(a, 26) - 23) / 77, more = (1.5 - .5 * Math.max(0, up)) * d; f += grade === 1 ? (a > 40 ? 1.5 : 1) * d : e * more; if (f > most) continue;
+            q += (4.8 + 8 * e) * side * d; if (grade > 1) { const more = RISK * (f * f - tired[s] * tired[s]); q += more; z += more; }      // one long push is worse than two short ones: running out means falling
+            if (f > BAR) q += REFILL * (Math.ceil(f / BAR) - Math.max(1, Math.ceil(tired[s] / BAR)));
+            if (grade === 4 && hold(E, u, 4)) { q += REST * Math.min(1, f / BAR); f = 0; }
+          }
+        }
+        q = Math.fround(q); const b = Math.min(B3 - 1, f / most * B3 | 0); let worse = false; for (let c = 0; c <= b; c++) if (cost[u * B3 + c] <= q && (c < b || tired[u * B3 + c] <= f || cost[u * B3 + c] < q)) { worse = true; break; } if (worse) continue;
+        const o = u * B3 + b; cost[o] = q; tired[o] = f; fear[o] = z; came[o] = s; push(q, o);
+      }
+    }
+    if (end < 0) return null; const dots = []; let hard = 0; for (let s = end; s >= 0; s = came[s]) { dots.push(s / B3 | 0); hard = Math.max(hard, tired[s]); if (came[s] === s) break; } dots.reverse();
+    return {dots, secs: cost[end] - fear[end], total: best, hard, grade};     // secs without the fear of falling
+  }
+  // the way as parts to draw: walking, climbing (up or along) and sliding down, and the places to rest
+  function strokes(E, r) {
+    const {w, slope, high} = E, at = v => [(E.x0 + v % w + .5) * 2, (E.y0 + (v / w | 0) + .5) * 2], parts = [], rests = []; let climbed = 0, walked = 0, last = null, hang = false;
+    for (let i = 1; i < r.dots.length; i++) { const a = r.dots[i - 1], b = r.dots[i], d = a % w !== b % w && (a / w | 0) !== (b / w | 0) ? 2.828 : 2; let s = high[b] - high[a]; if (s > 127) s -= 256; else if (s < -128) s += 256;
+      const steep = slope[b] > FLAT, down = steep && s * 10 / d / slope[b] < -.3 && slope[b] <= 40 && (r.grade > 2 || !(E.flag[b] & 4)), kind = !steep ? 'foot' : down ? 'slide' : 'climb'; if (kind === 'climb') climbed += d; else walked += d;
+      if (!last || last.kind !== kind) { parts.push(last = {kind, pts: [at(a)], grade: r.grade}); } last.pts.push(at(b));
+      if (kind === 'climb') hang = true; if (hang && (kind === 'foot' || r.grade === 4 && kind === 'climb' && hold(E, b, 4) && !(i % 4))) { rests.push([...at(b), kind === 'climb' ? 1 : 0]); if (kind === 'foot') hang = false; } }
+    for (const p of parts) p.pts = thin(p.pts); return {parts, rests, climbed, walked};
+  }
+  const thin = p => { if (p.length < 3) return p; const [a, b] = [p[0], p[p.length - 1]], l = Math.hypot(b[0] - a[0], b[1] - a[1]); let far = 1.1, n = 0; for (let i = 1; i < p.length - 1; i++) { const d = l ? Math.abs((b[0] - a[0]) * (a[1] - p[i][1]) - (a[0] - p[i][0]) * (b[1] - a[1])) / l : Math.hypot(p[i][0] - a[0], p[i][1] - a[1]); if (d > far) { far = d; n = i; } } return n ? [...thin(p.slice(0, n + 1)).slice(0, -1), ...thin(p.slice(n))] : [a, b]; };
+  const dot = (E, p) => { const x = Math.floor(p[0] / 2) - E.x0, y = Math.floor(p[1] / 2) - E.y0; return x < 0 || y < 0 || x >= E.w || y >= E.h ? -1 : y * E.w + x; };
+  // where a horse can stand and be left, with the price of riding there
+  const stands = (E, r) => { const out = []; for (let v = 0; v < E.slope.length; v++) { if (E.slope[v] > FLAT || E.flag[v] & 1) continue; const c = Math.min(N - 1, (E.y0 + (v / E.w | 0)) * 2 / C | 0) * N + Math.min(N - 1, (E.x0 + v % E.w) * 2 / C | 0); if (kind[c] === 0 && r.dist[c] < 2147483647) out.push([v, r.dist[c] / UNIT * C / 4 + OFF, c]); } return out; };
+  // the easiest grade that gets there; a harder one only if it saves a third of the time and five minutes. dare: the hardest allowed
+  function pick(E, seeds, ends, dare) {
+    let got = null; for (let q = 1; q <= dare; q++) { const r = foot(E, seeds, ends, q); if (r && (!got || r.total < got.total * .67 && r.total < got.total - 300)) got = r; } if (got) return got;
+    for (let q = dare + 1; q < 5; q++) { const r = foot(E, seeds, ends, q); if (r) return r; } return null;
+  }
+  // one leg that ends, starts, or both, where no horse can come. Gives the ride, the way on foot, and the way back to the horse
+  function climb({from, to, boat, dare, top, low}) {
+    const rideable = p => { const v = stop(p, -1); return v >= 0 && Math.hypot((v % N + .5) * C - p[0], ((v / N | 0) + .5) * C - p[1]) <= 3 * C ? v : -1; };
+    let start = rideable(from), first = null, blocked = 0, stuck = false;
+    if (start < 0 && low) { const base = stop(to, -1); if (base < 0) return null; const r = search(base, [-1], boat, true), s = stands(low, r), g = dot(low, from); const way = g >= 0 && s.length ? pick(low, [[g, 0]], new Map(s.map(q => [q[0], q[1]])), dare) : null;
+      if (!way) { stuck = true; start = stop(from, -1); } else { const e = way.dots[way.dots.length - 1]; start = s.find(q => q[0] === e)[2]; first = {...strokes(low, way), secs: way.secs, hard: way.hard, grade: way.grade}; blocked = way.grade; } }
+    if (start < 0) return null; const goal = rideable(to);
+    if (goal >= 0) { const r = search(start, [goal], boat, true), ride = trace(r, start, goal, boat); return ride && {ride, first, stuck, grade: blocked}; }
+    const r = search(start, [-1], boat, true), s = stands(top, r), g = dot(top, to); if (g < 0) return null; if (!s.length) return {grade: 0};
+    const way = pick(top, s, new Map([[g, 0]]), dare); if (!way) return {grade: 0};
+    const v = way.dots[0], c = s.find(q => q[0] === v)[2], secs = way.secs - s.find(q => q[0] === v)[1], back = pick(top, [[g, 0]], new Map([[v, 0]]), Math.max(dare, way.grade)), ride = c === start ? {parts: [], len: 0, road: 0, wet: 0, foot: 0, cost: 0} : trace(r, start, c, boat);
+    return {ride, first, stuck, up: {...strokes(top, way), secs, hard: way.hard, grade: way.grade}, back: back && {...strokes(top, back), secs: back.secs, hard: back.hard, grade: back.grade}, horse: [(top.x0 + v % top.w + .5) * 2, (top.y0 + (v / top.w | 0) + .5) * 2], grade: Math.max(way.grade, blocked)};
+  }
+
   // ---------- one long walk through easy zones that border each other ----------
   // a small map around some spots is enough for short ways, and much quicker than the whole server
   function around(p, pad) {
@@ -169,20 +240,43 @@ function pathFinder() {
     for (const l of legs) for (const p of l.parts) if (p.kind !== 'tunnel') for (let i = 1; i < p.pts.length; i++) { const [a, b] = p.pts[i - 1], [c, d] = p.pts[i], m = Math.max(1, Math.ceil(Math.hypot(c - a, d - b) / 10)); for (let q = 0; q <= m; q++) look(a + (c - a) * q / m, b + (d - b) * q / m); }
     const done = new Set(o); return {stops, legs, covers: all ? seen / all : 0, later: zones.filter((z, i) => z.free && !done.has(i)).map(z => z.id), small: zones.reduce((a, z) => a + (z.free ? z.pockets + spots(z, see).small : 0), 0)};
   }
-  return {setup, use, small, solve, search, order, trace, cell, plan, tour, info: () => ({N, C, kind, links, V, root, label, size, good})};
+  return {setup, use, small, solve, climb, search, order, trace, cell, plan, tour, info: () => ({N, C, kind, links, V, root, label, size, good})};
 }
 
 // ---------- the route on the page ----------
 // goal null = through all open treasure maps, otherwise one spot
-const R = {on: false, goal: null, stops: [], legs: [], run: 0, ready: {}, wait: {}, boat: store.get('boat', false), veh: store.get('ride', 'horse'), me: store.get('me', {})};
+const R = {dare: Math.min(4, Math.max(1, store.get('dare', 2))), home: false, on: false, goal: null, stops: [], legs: [], run: 0, ready: {}, wait: {}, boat: store.get('boat', false), veh: store.get('ride', 'horse'), me: store.get('me', {})};
 WM.travel = (id, cell, data) => { const im = new Image(), w = R.wait[id]; delete R.wait[id]; im.onload = () => { const n = im.width, c = h('canvas', {width: n, height: n}), q = c.getContext('2d', {willReadFrequently: true}); q.drawImage(im, 0, 0); const d = q.getImageData(0, 0, n, n).data, horse = new Uint8Array(n * n), cart = new Uint8Array(n * n); for (let i = 0; i < horse.length; i++) { horse[i] = d[i * 4 + 1]; cart[i] = d[i * 4 + 2]; } w[0]({n, cell, horse, cart, lines: WM.servers[id].lines}); }; im.onerror = w[1]; im.src = 'data:image/webp;base64,' + data; };
 const ground4 = id => R.ready[id] || (R.ready[id] = new Promise((yes, no) => { const s = h('script', {src: `data/${id}-travel.js`}); R.wait[id] = [yes, no]; s.onerror = no; document.head.append(s); }).catch(e => { delete R.ready[id]; delete R.wait[id]; throw e; }));
-async function findWay(id, places, boat, plan) {
+// slope and height around a place, in pieces that load when needed (ClimbGround.py)
+const STEEP = {}, steepWait = {}; WM.steep = (key, data) => { const im = new Image(), w = steepWait[key]; im.onload = () => { const c = h('canvas', {width: 256, height: 256}), q = c.getContext('2d', {willReadFrequently: true}); q.drawImage(im, 0, 0); w[0](q.getImageData(0, 0, 256, 256).data); }; im.onerror = w[1]; im.src = 'data:image/webp;base64,' + data; };
+const steep = key => STEEP[key] || (STEEP[key] = new Promise((yes, no) => { steepWait[key] = [yes, no]; const s = h('script', {src: `climb/${key}.js`}); s.onerror = no; document.head.append(s); }).catch(e => { delete STEEP[key]; throw e; }));
+async function groundNear(id, size, p, r = 170) {
+  const M = size / 2, x0 = Math.max(0, (p[0] >> 1) - r), y0 = Math.max(0, (p[1] >> 1) - r), w = Math.min(M, (p[0] >> 1) + r) - x0, hh = Math.min(M, (p[1] >> 1) + r) - y0, E = {x0, y0, w, h: hh, slope: new Uint8Array(w * hh), high: new Uint8Array(w * hh), flag: new Uint8Array(w * hh)}, jobs = [];
+  for (let b = y0 >> 8; b <= (y0 + hh - 1) >> 8; b++) for (let a = x0 >> 8; a <= (x0 + w - 1) >> 8; a++) jobs.push(steep(`${id}/${a}_${b}`).then(d => { for (let y = Math.max(y0, b * 256); y < Math.min(y0 + hh, b * 256 + 256); y++) for (let x = Math.max(x0, a * 256); x < Math.min(x0 + w, a * 256 + 256); x++) { const s = ((y - b * 256) * 256 + x - a * 256) * 4, v = (y - y0) * w + x - x0; E.slope[v] = d[s]; E.high[v] = d[s + 1]; E.flag[v] = d[s + 2]; } }));
+  await Promise.all(jobs); return E;
+}
+const GRADES = [['', ''], ['Beginner', '#35d07a'], ['Medium', '#4aa8ff'], ['Hard', '#ff4b4b'], ['Expert', '#16161a']];
+// legs that cross ground too steep to ride get a proper climb: ride, leave the horse, go up, and come back to it
+async function withClimbs(server, from, list, legs, boat) {
+  return legs;      // climbing ways are not online yet
+  let horse = from; const out = [];
+  for (let i = 0; i < legs.length; i++) {
+    const l = legs[i], to = list[i].at; if (l && !(l.foot > 0) && !(l.rest > 0) && horse === (i ? list[i - 1].at : from)) { out.push(l); horse = to; continue; }
+    const [top, low] = await Promise.all([groundNear(server.id, server.size, to), groundNear(server.id, server.size, horse)]), a = await findWay(server.id, null, boat, null, {from: horse, to, boat, dare: R.dare, top, low});
+    if (!a || !a.ride) { out.push(l && {...l, none: !!a && !(l.wet > 0)}); horse = to; continue; }      // over water, or no way at all: the old answer stays
+    const on = [a.first, a.up].filter(Boolean), name = ps => ps.map(p => p.kind === 'foot' ? {...p, kind: 'walk'} : p), sum = key => on.reduce((s, q) => s + q[key], 0), r = a.ride;
+    out.push({parts: [...(a.first ? name(a.first.parts) : []), ...r.parts, ...(a.up ? name(a.up.parts) : [])], back: a.back && name(a.back.parts), len: r.len + sum('climbed') + sum('walked'), road: r.road, wet: r.wet, foot: 0, rest: 0, stuck: a.stuck, climb: on.length ? {grade: a.grade, secs: sum('secs'), climbed: sum('climbed'), hard: Math.max(...on.map(q => q.hard)), up: !!a.up, back: a.back && {secs: a.back.secs, grade: a.back.grade}, rests: on.flatMap(q => q.rests), backRests: a.back ? a.back.rests : [], horse: a.horse} : null});
+    horse = a.horse || to;
+  }
+  return out;
+}
+async function findWay(id, places, boat, plan, climb) {
   const ride = R.veh, strict = ride === 'cart';
   const m = await ground4(id);
-  if (R.worker === undefined) try { R.worker = new Worker(URL.createObjectURL(new Blob([`const F = (${pathFinder})(); onmessage = e => { const m = e.data; try { if (m.map) F.setup(m.map); F.use(m.ride); postMessage({run: m.run, answer: m.plan ? F.plan(m.plan) : F.solve(m)}); } catch (x) { postMessage({run: m.run, error: String(x)}); } };`], {type: 'text/javascript'}))); R.jobs = new Map(); R.worker.onmessage = e => { const j = R.jobs.get(e.data.run); R.jobs.delete(e.data.run); if (e.data.error) j[1](new Error(e.data.error)); else j[0](e.data.answer); }; R.worker.onerror = () => { R.worker = null; R.has = null; for (const j of R.jobs.values()) j[1](new Error('worker')); R.jobs.clear(); }; } catch (e) { R.worker = null; }
-  if (!R.worker) { if (R.has !== id) { R.finder = pathFinder(); R.finder.setup(m); R.has = id; } await new Promise(f => setTimeout(f, 30)); R.finder.use(ride); return plan ? R.finder.plan(plan) : R.finder.solve({places, boat, strict}); }
-  const run = ++R.count || (R.count = 1), map = R.has === id ? null : m; R.has = id; return new Promise((yes, no) => { R.jobs.set(run, [yes, no]); R.worker.postMessage({run, places, boat, strict, ride, map, plan}); }).catch(e => { if (e.message === 'worker') return findWay(id, places, boat, plan); throw e; });
+  if (R.worker === undefined) try { R.worker = new Worker(URL.createObjectURL(new Blob([`const F = (${pathFinder})(); onmessage = e => { const m = e.data; try { if (m.map) F.setup(m.map); F.use(m.ride); postMessage({run: m.run, answer: m.climb ? F.climb(m.climb) : m.plan ? F.plan(m.plan) : F.solve(m)}); } catch (x) { postMessage({run: m.run, error: String(x)}); } };`], {type: 'text/javascript'}))); R.jobs = new Map(); R.worker.onmessage = e => { const j = R.jobs.get(e.data.run); R.jobs.delete(e.data.run); if (e.data.error) j[1](new Error(e.data.error)); else j[0](e.data.answer); }; R.worker.onerror = () => { R.worker = null; R.has = null; for (const j of R.jobs.values()) j[1](new Error('worker')); R.jobs.clear(); }; } catch (e) { R.worker = null; }
+  if (!R.worker) { if (R.has !== id) { R.finder = pathFinder(); R.finder.setup(m); R.has = id; } await new Promise(f => setTimeout(f, 30)); R.finder.use(ride); return climb ? R.finder.climb(climb) : plan ? R.finder.plan(plan) : R.finder.solve({places, boat, strict}); }
+  const run = ++R.count || (R.count = 1), map = R.has === id ? null : m; R.has = id; return new Promise((yes, no) => { R.jobs.set(run, [yes, no]); R.worker.postMessage({run, places, boat, strict, ride, map, plan, climb}); }).catch(e => { if (e.message === 'worker') return findWay(id, places, boat, plan, climb); throw e; });
 }
 // where each open treasure map wants you next: the place of the clue, else the middle of its hint or square
 function goals() {
@@ -203,7 +297,7 @@ R.go = async see => {
     const a = await findWay(server.id, null, false, {zones: list, start: from, see: SEE, before: R.stops.map(o => o.name)}); if (run !== R.run || server !== S) return;
     R.stops = a.stops.map(o => ({at: o.at, name: o.id, what: ''})); R.legs = a.legs; R.from = from; R.walked = a; R.panel(a.stops.length ? '' : 'Nothing left that can be ridden to from here.'); redraw(); if (see) R.fit(R.legs.slice(0, NEXT)); return;
   } catch (e) { if (run === R.run) { R.stop(); toast('The route could not be loaded. Check your connection and try again.'); } return; }
-  try { const a = await findWay(server.id, [from, ...list.map(o => o.at)], R.boat); if (run !== R.run || server !== S) return; R.stops = a.order.map(i => list[i - 1]); R.legs = a.legs; R.from = from; R.panel(); redraw(); if (see) R.fit(R.legs); }
+  try { const a = await findWay(server.id, [from, ...list.map(o => o.at)], R.boat); if (run !== R.run || server !== S) return; const stops = a.order.map(i => list[i - 1]), legs = await withClimbs(server, from, stops, a.legs, R.boat); if (run !== R.run || server !== S) return; R.stops = stops; R.legs = legs; R.from = from; R.home = false; R.panel(); redraw(); if (see) R.fit(R.legs); }
   catch (e) { if (run === R.run) { R.stop(); toast('The route could not be loaded. Check your connection and try again.'); } }
 };
 R.fit = list => { const p = list.flatMap(l => l ? l.parts.flatMap(q => q.pts) : []).concat(list === R.legs ? [R.from] : []); if (!p.length) return; let a = 1e9, b = 1e9, c = 0, d = 0; for (const [x, y] of p) { a = Math.min(a, x); b = Math.min(b, y); c = Math.max(c, x); d = Math.max(d, y); } const left = small() ? 20 : 340, right = small() ? 20 : document.body.classList.contains('side') ? 380 : 80, top = small() ? 80 : 40, low = small() ? H * .4 : 50; aim = null; k = Math.max(minK(), Math.min(3, (W - left - right) / (c - a + 30), (H - top - low) / (d - b + 30))); cx = (a + c) / 2 - (left - right) / 2 / k; cy = (b + d) / 2 - (top - low) / 2 / k; moved(); };
@@ -216,7 +310,7 @@ R.sync = () => {
 R.panel = text => {
   const b = $('#route'), sum = key => R.legs.reduce((a, l) => a + (l ? l[key] : 0), 0), n = v => Math.round(v).toLocaleString('en'), wet = sum('wet'), foot = sum('foot'); b.hidden = false;
   const walk = R.goal && R.goal.walk && text !== 'Finding the way' && R.walked;
-  b.replaceChildren(...[h('button', {type: 'button', class: 'close', 'aria-label': 'Close', onclick: () => { if (R.goal && R.goal.walk) I.walk(null); R.stop(); if (open === 'uniques') show('uniques'); }}, '×'), h('h2', {}, text ? 'Route' : `${n(sum('len'))} tiles`), h('p', {class: 'kind'}, text || `${(sum('len') * .004).toFixed(1)} km, ${Math.round(sum('road') / Math.max(1, sum('len')) * 100)}% road` + (wet > 8 ? `, ${n(wet)} tiles of water` : '')), !text && foot > 0 && h('p', {class: 'warn'}, `${n(foot)} tiles too steep to ride, dotted red: get off there.`),
+  b.replaceChildren(...[h('button', {type: 'button', class: 'close', 'aria-label': 'Close', onclick: () => { if (R.goal && R.goal.walk) I.walk(null); R.stop(); if (open === 'uniques') show('uniques'); }}, '×'), h('h2', {}, text ? 'Route' : `${n(sum('len'))} tiles`), h('p', {class: 'kind'}, text || `${(sum('len') * .004).toFixed(1)} km, ${Math.round(sum('road') / Math.max(1, sum('len')) * 100)}% road` + (wet > 8 ? `, ${n(wet)} tiles of water` : '')), !text && foot > 0 && h('p', {class: 'warn'}, `${n(foot)} tiles too steep to ride, dotted red: get off there.`), ...(text ? [] : R.climbs()),
     choice([['horse', 'Horse'], ['cart', 'Cart or wagon']], R.veh, v => { R.veh = v; store.set('ride', v); if (R.goal || R.stops.length) R.go(false); }),
     walk ? !text && h('p', {class: 'note'}, `Passes within ${SEE} tiles of ${Math.floor(walk.covers * 100)}% of the rideable ground still free.`) : R.goal && R.goal.walk ? '' : choice([[false, 'By land'], [true, 'With boat']], R.boat, v => { R.boat = v; store.set('boat', v); if (R.goal || R.stops.length) R.go(false); }),
     text ? '' : h('ol', {}, (walk && !R.all ? R.stops.slice(0, NEXT) : R.stops).map((o, i) => h('li', {}, h('button', {type: 'button', onclick: () => R.fit([R.legs[i]])}, h('b', {style: `background:${o.colour || BLUE};color:#fff`}, String(i + 1)), h('span', {}, o.name, ' ', h('small', {}, o.what || '')), h('span', {class: 'dim'}, R.legs[i] ? n(R.legs[i].len) + (R.legs[i].rest ? ` + ${n(R.legs[i].rest)} on foot` : '') : 'no way'))))),
@@ -224,17 +318,38 @@ R.panel = text => {
     walk && walk.later.length > 0 && h('details', {}, h('summary', {}, `Not on this ride: ${walk.later.length} zone${walk.later.length === 1 ? "" : "s"}`), h('div', {class: 'later'}, walk.later.map(id => button(id, () => I.go(id), 'plain')))),
     h('div', {class: 'row'}, h('button', {type: 'button', onclick: R.ask}, 'Move start'))].filter(Boolean));
 };
+// what the climbs on this route ask of you
+R.climbs = () => {
+  const all = R.legs.map((l, i) => [l && l.climb, i]).filter(q => q[0]), none = R.legs.some(l => l && l.none), stuck = R.legs.some(l => l && l.stuck), one = R.legs.length === 1; if (!all.length && !none && !stuck) return []; const mins = s => Math.max(1, Math.round(s / 60));
+  const text = {1: 'Short steep bits only, always level ground to rest on.', 2: 'Longer climbs, always level ground to rest on.', 3: 'Up to a full stamina bar in one go, then level ground.', 4: 'Rests only by balancing on trees, and may need Refresh or a mass stamina cast.'};
+  return [h('div', {class: 'climb'}, h('p', {class: 'kind'}, 'Hardest climb you dare'), h('div', {class: 'grades'}, GRADES.slice(1).map(([name, c], i) => h('button', {type: 'button', 'aria-pressed': String(R.dare === i + 1), onclick: () => { R.dare = i + 1; store.set('dare', R.dare); R.go(false); }}, h('i', {style: `background:${c}`}), name))),
+    ...all.map(([c, i]) => h('div', {}, h('p', {class: c.grade > R.dare ? 'warn' : ''}, `${one ? '' : `Stop ${i + 1}: `}${c.grade > R.dare ? `No ${GRADES[R.dare][0].toLowerCase()} way. The easiest is ${GRADES[c.grade][0].toLowerCase()}` : `${GRADES[c.grade][0]} climb`}, about ${mins(c.secs)} min on foot` + (c.back ? `, ${mins(c.back.secs)} min back${c.back.grade > c.grade ? ` (${GRADES[c.back.grade][0].toLowerCase()})` : ''}.` : c.up ? '. No way back found on foot.' : '.')), h('p', {class: 'dim'}, text[c.grade]))),
+    stuck && h('p', {class: 'warn'}, 'No way down was found from where you are. The route starts at the nearest ground a horse can reach.'),
+    none && h('p', {class: 'warn'}, 'For a stop no way up was found, not even for experts. The dotted red line is only the direction.'),
+    all.some(q => q[0].back) && choice([[false, 'Way there'], [true, 'Way back']], R.home, v => { R.home = v; R.panel(); redraw(); }),
+    h('p', {class: 'dim'}, 'Yellow square: leave your horse. Dots: rests, green ones are trees. Worked out from the map, so small cliffs are missing.'))];
+};
 const BLUE = '#1f7ae0', SEE = 60, NEXT = 5;      // SEE: how far a creature is taken to be noticed, my guess
-function pin(p, text, colour, st) { const X = sx(p[0]), Y = sy(p[1]); g.beginPath(); g.arc(X, Y, 11, 0, 7); g.fillStyle = colour; g.fill(); g.lineWidth = 2.5; g.strokeStyle = '#fff'; g.stroke(); g.fillStyle = '#fff'; g.font = `600 13px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, X, Y + .5); g.textAlign = 'left'; }
+function pin(p, text, colour, st) { if (WM.draping) return WM.land.pins.push([p, text, colour]); const X = sx(p[0]), Y = sy(p[1]); g.beginPath(); g.arc(X, Y, 11, 0, 7); g.fillStyle = colour; g.fill(); g.lineWidth = 2.5; g.strokeStyle = '#fff'; g.stroke(); g.fillStyle = '#fff'; g.font = `600 13px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, X, Y + .5); g.textAlign = 'left'; }
 WM.draws.push(st => {
   const me = R.me[S.id]; g.lineJoin = g.lineCap = 'round';
   const near = R.goal && R.goal.walk ? R.legs.slice(0, NEXT) : R.legs;
   if (R.on && near !== R.legs) { g.strokeStyle = BLUE; g.lineWidth = 1.6; g.globalAlpha = .6; for (const l of R.legs.slice(NEXT, 20)) if (l) for (const p of l.parts) { g.beginPath(); p.pts.forEach(([x, y], i) => i ? g.lineTo(sx(x), sy(y)) : g.moveTo(sx(x), sy(y))); g.stroke(); } g.globalAlpha = 1; }
-  if (R.on) for (const [w, c] of [[9, '#fff'], [5.5, BLUE]]) for (const l of near) if (l) for (const p of l.parts) {
-    g.beginPath(); p.pts.forEach(([x, y], i) => i ? g.lineTo(sx(x), sy(y)) : g.moveTo(sx(x), sy(y))); g.strokeStyle = c === BLUE && p.kind === 'foot' ? '#e5484d' : c; g.lineWidth = w; g.setLineDash(c === BLUE && p.kind !== 'way' && p.kind !== 'bridge' ? [2, 9] : []); g.stroke(); }
+  if (R.on) for (const [w, c] of [[9, '#fff'], [5.5, BLUE]]) for (const l of near) if (l) for (const p of R.home && l.back ? l.back : l.parts) {
+    if (p.kind === 'climb' || p.kind === 'slide') continue; g.beginPath(); p.pts.forEach(([x, y], i) => i ? g.lineTo(sx(x), sy(y)) : g.moveTo(sx(x), sy(y))); g.strokeStyle = c === BLUE && p.kind === 'foot' ? '#e5484d' : c; g.lineWidth = w; g.setLineDash(c === BLUE && p.kind !== 'way' && p.kind !== 'bridge' ? [2, 9] : []); g.stroke(); }
+  g.setLineDash([]); if (R.on) for (const l of near) if (l && l.climb) R.slopes(l, st);
   g.setLineDash([]); g.lineCap = 'butt'; g.lineJoin = 'miter';
-  if (me) { const X = sx(me[0]), Y = sy(me[1]); g.beginPath(); g.arc(X, Y, 8, 0, 7); g.fillStyle = '#fff'; g.fill(); g.beginPath(); g.arc(X, Y, 5.5, 0, 7); g.fillStyle = BLUE; g.fill(); if (!R.on) label('You', X + 13, Y, 13, st.ink, 'left', 600); }
+  if (me && !WM.draping) { const X = sx(me[0]), Y = sy(me[1]); g.beginPath(); g.arc(X, Y, 8, 0, 7); g.fillStyle = '#fff'; g.fill(); g.beginPath(); g.arc(X, Y, 5.5, 0, 7); g.fillStyle = BLUE; g.fill(); if (!R.on) label('You', X + 13, Y, 13, st.ink, 'left', 600); }
 });
+// climbs in the colour of their grade with arrows the way you go, slides in violet, rests and the place to leave the horse
+R.slopes = (l, st) => {
+  const home = R.home && l.back, dark = '#0b0f18', c = l.climb, grade = home ? c.back.grade : c.grade, head = (X, Y, a, colour, halo) => { g.save(); g.translate(X, Y); g.rotate(a); g.beginPath(); g.moveTo(7, 0); g.lineTo(-4, -5.5); g.lineTo(-4, 5.5); g.closePath(); g.lineWidth = 2.5; g.strokeStyle = halo; g.stroke(); g.fillStyle = colour; g.fill(); g.restore(); };
+  for (const p of home ? l.back : l.parts) { if (p.kind !== 'climb' && p.kind !== 'slide') continue; const colour = p.kind === 'slide' ? '#d9a2ff' : GRADES[p.grade][1], halo = p.kind === 'climb' && p.grade === 4 ? '#fff' : dark, v = p.pts.map(q => [sx(q[0]), sy(q[1])]);
+    for (const [s, w] of [[halo, 7], [colour, 4]]) { g.strokeStyle = s; g.lineWidth = w; g.beginPath(); v.forEach((q, i) => i ? g.lineTo(...q) : g.moveTo(...q)); g.stroke(); }
+    let left = 14, far = v.reduce((s, q, i) => i ? s + Math.hypot(q[0] - v[i - 1][0], q[1] - v[i - 1][1]) : 0, 0); if (far < 18) continue; if (far < 60) left = far / 2; for (let i = 1; i < v.length; i++) { const [x, y] = v[i - 1], dx = v[i][0] - x, dy = v[i][1] - y, n = Math.hypot(dx, dy); let at = left; while (at < n) { head(x + dx * at / n, y + dy * at / n, Math.atan2(dy, dx), colour, halo); at += 60; } left = at - n; } }
+  if (k > .8) for (const [x, y, tree] of home ? c.backRests : c.rests) { g.beginPath(); g.arc(sx(x), sy(y), 4, 0, 7); g.fillStyle = tree ? '#8be04e' : '#fff'; g.fill(); g.lineWidth = 2; g.strokeStyle = dark; g.stroke(); }
+  if (c.horse) { const X = sx(c.horse[0]), Y = sy(c.horse[1]); g.fillStyle = '#ffd24a'; g.strokeStyle = dark; g.lineWidth = 2.5; g.beginPath(); g.rect(X - 7, Y - 7, 14, 14); g.fill(); g.stroke(); }
+};
 // called last, so the numbers lie on top of the treasure marks
 const pins = st => { if (R.on) (R.goal && R.goal.walk ? R.stops.slice(0, NEXT) : R.stops).forEach((o, i) => pin(o.at, String(i + 1), o.colour || BLUE, st)); };
 if (typeof module !== 'undefined') module.exports = pathFinder;
